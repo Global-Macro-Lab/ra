@@ -1,1 +1,16 @@
-{}
+{
+ "code": "c9c873d2c988b5e8",
+ "file04_md5": "ddf00ce8efee731022f34f88478ecc06",
+ "trial": {
+  "checked": "2026-12-09",
+  "diff": [],
+  "runs": 0,
+  "sha": "efc82f338b0d"
+ },
+ "visible": {
+  "P1": "95de8b91c6313a71",
+  "P2": "6e9ec42297c8a3b2",
+  "P3": "3ae3f9ee9a3e9ecc",
+  "P4": "b0fcba28852c57a4"
+ }
+}
