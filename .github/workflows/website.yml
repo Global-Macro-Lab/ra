@@ -1,0 +1,123 @@
+# CC Opus 5.5
+# The program website: downloads file 04 through its view link (secret FILE04_LINK), rebuilds the pages when
+# what students see or a page text changed, checks them, deploys them to Pages and only then records them.
+# The build job holds the secret and can write nothing; the record job can write and never sees the secret.
+name: Website
+
+on:
+  schedule:
+    - cron: "17 13,18,23 * * *"          # about 8 am, 1 pm and 6 pm Eastern; away from the busy start of the hour
+  push:
+    branches: [main]
+    paths: [content/**, assets/**, build.py, job.py, requirements.txt, .github/workflows/website.yml]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check: run now · publish: publish now, also approving an edit held back by the wipe guard · undo: put back the previous projects page · resume: lift the hold after an undo"
+        type: choice
+        options: [check, publish, undo, resume]
+        default: check
+
+permissions: {}
+
+concurrency:
+  group: website
+  cancel-in-progress: false
+  queue: max                              # a pressed button waits its turn and is never replaced
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.build.outputs.deploy }}
+    env:
+      ACTION: ${{ inputs.action || github.event_name == 'push' && 'push' || 'scheduled' }}
+      PUBLISH: ${{ vars.PUBLISH }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main                       # the latest record, also for a run that waited in the queue
+          fetch-depth: 0                  # undo reads earlier versions of the projects page
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Download file 04
+        env:
+          FILE04_LINK: ${{ secrets.FILE04_LINK }}
+        run: python job.py download
+      - name: Install the pinned tools
+        if: env.NEEDS_BUILD == 'yes'
+        run: |
+          python -m pip install --quiet --no-deps --require-hashes -r requirements.txt
+          curl -sSfL --proto =https -o "$RUNNER_TEMP/pandoc.tar.gz" https://github.com/jgm/pandoc/releases/download/3.12/pandoc-3.12-linux-amd64.tar.gz
+          echo "67d7d011fed8c8543306022b985b9b2499ab9b74818df91d8727c7e9ebc5ba06  $RUNNER_TEMP/pandoc.tar.gz" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/pandoc.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/pandoc-3.12/bin" >> "$GITHUB_PATH"
+      - name: Build and check
+        id: build
+        run: python job.py build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result
+          path: ${{ runner.temp }}/website/out
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: result
+          path: ${{ runner.temp }}/website/out
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/website/out/site
+          retention-days: 1
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  record:
+    needs: [build, deploy]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: result
+          path: ${{ runner.temp }}/website/out
+      - name: Record and tell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          ALERT_PEOPLE: ${{ vars.ALERT_PEOPLE }}
+          TRIAL_LIVE_REPO: ${{ vars.TRIAL_LIVE_REPO }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python job.py record

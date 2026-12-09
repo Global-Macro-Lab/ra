@@ -1,0 +1,4 @@
+# CC Opus 5.5 — fixed line endings, so the pages come out byte for byte everywhere
+* text=auto eol=lf
+*.png binary
+*.svg -text

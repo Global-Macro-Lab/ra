@@ -1,0 +1,8 @@
+{
+ "pandoc": "pandoc 3.12 (Mac, Homebrew)",
+ "pages": {
+  "index.html": "01dc814d44e5dad4c90aa60134cc1dcd57e1053130ca461286799111f6b07c96",
+  "students.html": "954b7d9fd65ceba6655e0f647acac0bfa74028f54a70d4c68b2b1163cee8a187",
+  "projects.html": "c913f26f4d0ba7b9528e94bd3a08e282cf88363962768a01cfb6b9829407bf46"
+ }
+}

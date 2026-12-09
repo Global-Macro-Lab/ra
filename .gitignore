@@ -1,0 +1,7 @@
+# CC Opus 5.5
+*.docx
+!tests/*.docx
+cookies*
+_site/
+__pycache__/
+.DS_Store
