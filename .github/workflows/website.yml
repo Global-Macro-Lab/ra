@@ -6,7 +6,7 @@ name: Website
 
 on:
   schedule:
-    - cron: "17 13,18,23 * * *"          # about 8 am, 1 pm and 6 pm Eastern; away from the busy start of the hour
+    - cron: "17 * * * *"                  # hourly during the trial (GitHub starts scheduled runs hours late); at :17, away from the busy start of the hour
   push:
     branches: [main]
     paths: [content/**, assets/**, build.py, job.py, requirements.txt, .github/workflows/website.yml]
