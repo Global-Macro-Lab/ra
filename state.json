@@ -1,6 +1,9 @@
 {
  "code": "2eb8858a4e38fa62",
+ "deployed": "b127a9641a239c04",
  "file04_md5": "c1fbde28246c7489e9694f27367ffcce",
+ "hold": null,
+ "notes_issue": 1,
  "trial": {
   "checked": "2026-12-14",
   "diff": [],
@@ -13,5 +16,6 @@
   "P3": "3ae3f9ee9a3e9ecc",
   "P4": "b0fcba28852c57a4",
   "P5": "2fcf6bb3d24f51ab"
- }
+ },
+ "wipe_blocked": null
 }
