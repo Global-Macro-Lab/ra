@@ -1,6 +1,9 @@
 {
  "code": "2eb8858a4e38fa62",
  "deployed": "b127a9641a239c04",
+ "failures": {
+  "DEPLOY": 1
+ },
  "file04_md5": "c1fbde28246c7489e9694f27367ffcce",
  "hold": null,
  "notes_issue": 1,
