@@ -35,6 +35,8 @@ MAX_BYTES = 50 * 2**20
 WAITS = (0, 60, 180)                     # seconds before each of the three download tries
 TRANSIENT = {"DOWNLOAD", "DEPLOY"}       # alert only when two runs in a row fail
 QUIET = {"NOTHING_TO_UNDO"}              # told in the run summary, no issue
+OWN_CHECK = {"CLOCK"}                    # closed only by their own check, never by a run that merely worked
+CLOCK_HOURS = 24                         # the outside clock starts a run every hour; a day without one means it stopped
 
 ALERTS = {   # problem code: (issue title, issue text with the action it asks for)
     "DOWNLOAD": ("File 04 could not be downloaded",
@@ -65,6 +67,11 @@ ALERTS = {   # problem code: (issue title, issue text with the action it asks fo
                "Two runs in a row built the pages but could not deploy them. The next run retries; if this lasts, check GitHub's status page."),
     "TRIAL": ("Trial: the cloud build differs from the live site",
               "For two runs in a row the cloud build differs from the live pages ({detail}). Francesco checks the run."),
+    "CLOCK": ("The hourly clock has not started the website job for a day",
+              "No run started by the clock (the Google Apps Script \"GML RA website clock\") "
+              "in the last 24 hours, so edits of file 04 reach the website only through GitHub's own schedule, three times "
+              "a day at best. Open the clock at script.google.com and run install() again, or ask a Claude session to check "
+              "the RA website clock. This alert closes by itself at the first run the clock starts."),
     "RECORD": ("Website: a coordinator's action may not have been recorded",
                "A run started by a button deployed the pages but could not record them in the repository, so its undo, "
                "resume or publish may not hold. Press the same button again: Actions › Website › Run workflow."),
@@ -360,16 +367,25 @@ class Issues:
             return
         self.st["alerts"][code] = {"number": self.create(title, body, "website-alert"), "open": True, "commented": self.today}
 
-    def close(self, codes=None):
+    def close(self, codes=None, own=False, note="Fixed: the last run worked."):
+        """Close open alerts in codes (all when None); an alert in OWN_CHECK closes only when its own check asks (own)."""
         for code, rec in self.st.get("alerts", {}).items():
-            if rec.get("open") and (codes is None or code in codes):
-                self.call("issue", "close", str(rec["number"]), "--comment", self.text("Fixed: the last run worked."))
+            mine = (own and codes is not None and code in codes) if code in OWN_CHECK else (codes is None or code in codes)
+            if rec.get("open") and mine:
+                self.call("issue", "close", str(rec["number"]), "--comment", self.text(note))
                 rec.update(open=False, closed=self.today)
+        if own and codes:                                    # an alert of its own check whose number was lost from the record
+            known = {r.get("number") for r in self.st.get("alerts", {}).values()}
+            titles = {ALERTS[c][0] for c in codes if c in OWN_CHECK}
+            for i in self.bot_issues("website-alert"):
+                if i["number"] not in known and i["title"] in titles:
+                    self.call("issue", "close", str(i["number"]), "--comment", self.text(note))
         if codes is None:                                    # a fully working run also closes alerts whose numbers were lost
             known = {r.get("number") for r in self.st.get("alerts", {}).values()}
+            own_titles = {ALERTS[c][0] for c in OWN_CHECK}
             for i in self.bot_issues("website-alert"):
-                if i["number"] not in known:
-                    self.call("issue", "close", str(i["number"]), "--comment", self.text("Fixed: the last run worked."))
+                if i["number"] not in known and i["title"] not in own_titles:
+                    self.call("issue", "close", str(i["number"]), "--comment", self.text(note))
 
     def notes_issue(self):
         """The pinned "Website updates" issue, opened on the first publish; its number goes into the record."""
@@ -441,6 +457,31 @@ def trial_compare(res, new, issues):
     return f"trial: {'equal to' if not diff else 'differs from'} the live site" + (f" ({', '.join(diff)})" if diff else "")
 
 
+def clock_check(issues):
+    """The job watches the outside clock: with CLOCK on, a day without a run the clock started opens an alert.
+    A failed GitHub call never fails the run: the check says so in the run summary and tries again next run."""
+    try:
+        if os.environ.get("CLOCK", "").strip().lower() != "on":
+            summary("Clock check: off (the repository variable CLOCK is not on).")
+            issues.close({"CLOCK"}, own=True, note="The clock check is switched off.")
+            return
+        try:
+            last = issues.call("api", "repos/{owner}/{repo}/actions/workflows/website.yml/runs?event=workflow_dispatch&per_page=1",
+                               "--jq", '.workflow_runs[0].created_at // ""').strip()
+            age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(last.replace("Z", "+00:00")) if last else None
+        except (subprocess.CalledProcessError, ValueError):
+            summary("Clock check: the runs could not be read, so nothing is concluded.")
+            return
+        if age is not None and age < dt.timedelta(hours=CLOCK_HOURS):
+            summary(f"Clock check: the clock last started a run {age.total_seconds() / 3600:.1f} h ago.")
+            issues.close({"CLOCK"}, own=True)
+        else:
+            summary("Clock check: no run started by the clock " + (f"for {age.total_seconds() / 3600:.0f} h" if age else "yet") + "; alert.")
+            issues.alert("CLOCK")
+    except subprocess.CalledProcessError:
+        summary("Clock check: GitHub refused an issue update; the next run tries again.")
+
+
 def step_record(call=None):
     SYNCED.clear()
     res = json.loads((OUT / "result.json").read_text())
@@ -497,6 +538,7 @@ def step_record(call=None):
         msg = msg or COMMITS["state"].format(why=f"build held back ({problem})")
     else:
         issues.close(None if res["publish_on"] else set(new.get("alerts", {})) - {"TRIAL"})
+    clock_check(issues)
     if not fails:
         new.pop("failures", None)
     last = int(git("log", "-1", "--format=%ct") or 0)

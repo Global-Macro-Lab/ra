@@ -4,6 +4,7 @@
 Each run() plays the three jobs of one workflow run: download, build (and the deploy job's success or
 failure) and record. Needs pandoc 3.12, python-docx and git."""
 import contextlib
+import datetime as dt
 import http.server
 import importlib
 import io
@@ -30,9 +31,13 @@ class FakeGh:
 
     def __init__(self, live=None):
         self.calls, self.n, self.live, self.sha, self.listed = [], 100, live or {}, "a" * 40, []
+        self.dispatched, self.lookup_fails = "", False         # the last run the clock started; the lookup failing
+        self.issues_fail = False                               # GitHub refusing issue updates
 
     def __call__(self, *args):
         self.calls.append(args)
+        if self.issues_fail and args[0] == "issue" and args[1] != "list":
+            raise subprocess.CalledProcessError(1, ["gh", *args])
         if args[:2] == ("issue", "list"):
             return json.dumps(self.listed)
         if args[:2] == ("issue", "create"):
@@ -44,6 +49,10 @@ class FakeGh:
             import base64
             name = args[1].split("/contents/")[1].split("?")[0]
             return json.dumps({"content": base64.b64encode(self.live.get(name, b"")).decode()})
+        if args[0] == "api" and "event=workflow_dispatch" in args[1]:
+            if self.lookup_fails:
+                raise subprocess.CalledProcessError(1, ["gh", *args])
+            return self.dispatched + "\n"
         return ""
 
     def kinds(self):
@@ -70,6 +79,7 @@ class Repo:
         for d in ("content", "assets", "tests", ".github"):
             shutil.copytree(HERE / d, self.root / d, ignore=shutil.ignore_patterns("__pycache__"))
         os.environ["RUNNER_TEMP"] = str(self.base / "runner")
+        os.environ["GITHUB_STEP_SUMMARY"] = str(self.base / "summary.md")     # the run summary, as on GitHub
         for m in ("job", "build"):
             sys.modules.pop(m, None)
         sys.path.insert(0, str(self.root))
@@ -90,10 +100,10 @@ class Repo:
     def edit(self, rows=BASELINE_ROWS, sections=BASELINE_SECTIONS, **kw):
         make_file04(self.docx, rows, sections, **kw)
 
-    def run(self, action="scheduled", publish="on", deploy_ok=True, download_ok=True, trial_repo=""):
+    def run(self, action="scheduled", publish="on", deploy_ok=True, download_ok=True, trial_repo="", clock=""):
         job = self.job
-        env = {"ACTION": action, "PUBLISH": publish, "ALERT_PEOPLE": "FAmodeo weizhang-econ", "RUN_URL": "https://github.com/x/ra/actions/runs/1",
-               "TRIAL_LIVE_REPO": trial_repo}
+        env = {"ACTION": action, "PUBLISH": publish, "ALERT_PEOPLE": "FAmodeo", "RUN_URL": "https://github.com/x/ra/actions/runs/1",
+               "TRIAL_LIVE_REPO": trial_repo, "CLOCK": clock}
         os.environ.update(env)
         shutil.rmtree(job.TMP, ignore_errors=True)
 
@@ -290,6 +300,115 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.r.state()["trial"]["runs"], 1)
         self.r.run(publish="off", trial_repo="FAmodeo/gml-ra")
         self.assertIn("Trial: the cloud build differs from the live site", self.r.gh.bodies())
+
+
+class ClockCheck(unittest.TestCase):
+    """The job watches the outside clock: a day without a run the clock started opens an alert, for FAmodeo only."""
+    TITLE = "The hourly clock has not started the website job for a day"
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.run()                                                      # the first publish
+
+    def tearDown(self):
+        self.r.close()
+
+    @staticmethod
+    def ago(hours):
+        return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def lookups(self):
+        return [a for a in self.r.gh.calls if a[0] == "api" and "event=workflow_dispatch" in a[1]]
+
+    def creates(self):
+        return [a for a in self.r.gh.calls if a[:2] == ("issue", "create") and "website-alert" in a]
+
+    def test_off_unless_the_variable_says_on(self):
+        self.r.run()
+        self.assertEqual(self.lookups(), [])
+        self.assertNotIn(self.TITLE, self.r.gh.bodies())
+
+    def test_a_recent_clock_run_is_fine(self):
+        self.r.gh.dispatched = self.ago(2)
+        self.r.run(clock="on")
+        self.assertEqual(len(self.lookups()), 1)
+        self.assertNotIn(self.TITLE, self.r.gh.bodies())
+        self.assertIn("Clock check: the clock last started a run 2.0 h ago.", (self.r.base / "summary.md").read_text())
+
+    def test_a_day_without_one_alerts_francesco_only_then_closes_when_the_clock_runs(self):
+        self.r.gh.dispatched = self.ago(30)
+        self.r.run(clock="on")
+        [create] = self.creates()
+        self.assertIn(self.TITLE, create)
+        body = create[create.index("--body") + 1]
+        self.assertEqual((body.count("@"), body.endswith("@FAmodeo")), (1, True))
+        self.assertEqual([create[i + 1] for i, a in enumerate(create) if a == "--assignee"], ["FAmodeo"])
+        self.assertTrue(self.r.state()["alerts"]["CLOCK"]["open"])
+        self.r.run(clock="on")                                            # still silent: no second issue
+        self.assertEqual(len(self.creates()), 1)
+        self.r.gh.dispatched = self.ago(0.5)                              # the clock runs again
+        self.r.run(clock="on")
+        self.assertEqual(self.r.gh.kinds()[-1], ("issue", "close"))
+        self.assertFalse(self.r.state()["alerts"]["CLOCK"]["open"])
+
+    def test_no_clock_run_ever_alerts(self):
+        self.r.run(clock="on")
+        self.assertIn(self.TITLE, self.r.gh.bodies())
+        self.assertIn("Clock check: no run started by the clock yet; alert.", (self.r.base / "summary.md").read_text())
+
+    def test_a_run_that_merely_works_does_not_close_it(self):
+        self.r.gh.dispatched = self.ago(30)
+        self.r.run(clock="on")
+        n = len(self.r.gh.calls)
+        self.r.edit(sections=alpha("An edit while the clock is silent."))
+        self.assertTrue(self.r.run(clock="on")["deploy"])                # a working run that publishes
+        self.assertEqual([a for a in self.r.gh.calls[n:] if a[:2] == ("issue", "close")], [])
+        self.assertTrue(self.r.state()["alerts"]["CLOCK"]["open"])
+        n = len(self.r.gh.calls)
+        self.r.run(publish="off", clock="on")                            # nor the trial's close, which once flapped it
+        self.assertEqual([a[:2] for a in self.r.gh.calls[n:] if a[0] == "issue" and a[1] in ("close", "reopen")], [])
+        self.assertTrue(self.r.state()["alerts"]["CLOCK"]["open"])
+
+    def test_unreadable_runs_conclude_nothing(self):
+        self.r.gh.lookup_fails = True
+        self.r.run(clock="on")
+        self.assertNotIn(self.TITLE, self.r.gh.bodies())
+
+    def test_switched_off_closes_an_open_alert(self):
+        self.r.gh.dispatched = self.ago(30)
+        self.r.run(clock="on")
+        self.r.run()
+        self.assertEqual(self.r.gh.kinds()[-1], ("issue", "close"))
+        self.assertIn("The clock check is switched off.", [a for a in self.r.gh.calls if a[:2] == ("issue", "close")][-1][-1])
+        self.assertFalse(self.r.state()["alerts"]["CLOCK"]["open"])
+
+    def test_the_variable_may_be_written_loosely(self):
+        self.r.gh.dispatched = self.ago(1)
+        self.r.run(clock=" On ")
+        self.assertEqual(len(self.lookups()), 1)
+
+    def test_a_refused_issue_update_never_fails_the_run(self):
+        self.r.gh.dispatched = self.ago(30)
+        self.r.gh.issues_fail = True
+        self.r.run(clock="on")                                            # a quiet run: only the clock check posts
+        self.assertNotIn("CLOCK", self.r.state().get("alerts", {}))
+        self.r.gh.issues_fail = False
+        self.r.run(clock="on")                                            # the next run tries again
+        self.assertTrue(self.r.state()["alerts"]["CLOCK"]["open"])
+
+    def test_a_lost_clock_alert_is_closed_when_the_clock_runs_again(self):
+        self.r.gh.listed = [{"number": 78, "title": self.TITLE, "author": {"is_bot": True, "login": "app/github-actions"}}]
+        self.r.gh.dispatched = self.ago(0.5)
+        self.r.run(clock="on")
+        self.assertIn(("issue", "close", "78"), [a[:3] for a in self.r.gh.calls])
+
+    def test_a_clock_alert_whose_number_was_lost_is_reused_not_closed(self):
+        self.r.gh.listed = [{"number": 77, "title": self.TITLE, "author": {"is_bot": True, "login": "app/github-actions"}}]
+        self.r.gh.dispatched = self.ago(30)
+        n = len(self.r.gh.calls)
+        self.r.run(clock="on")
+        self.assertEqual([a[:2] for a in self.r.gh.calls[n:] if a[0] == "issue" and a[1] in ("close", "create")], [])
+        self.assertEqual(self.r.state()["alerts"]["CLOCK"]["number"], 77)
 
 
 class Fixes(unittest.TestCase):

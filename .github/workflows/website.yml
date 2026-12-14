@@ -6,7 +6,7 @@ name: Website
 
 on:
   schedule:
-    - cron: "17 * * * *"                  # hourly during the trial (GitHub starts scheduled runs hours late); at :17, away from the busy start of the hour
+    - cron: "17 3,11,19 * * *"            # backup three times a day (UTC); the outside clock starts the hourly runs. At :17, away from the busy start of the hour
   push:
     branches: [main]
     paths: [content/**, assets/**, build.py, job.py, requirements.txt, .github/workflows/website.yml]
@@ -102,6 +102,7 @@ jobs:
     permissions:
       contents: write
       issues: write
+      actions: read                       # the clock check reads which runs the clock started
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,5 +120,6 @@ jobs:
           DEPLOY_RESULT: ${{ needs.deploy.result }}
           ALERT_PEOPLE: ${{ vars.ALERT_PEOPLE }}
           TRIAL_LIVE_REPO: ${{ vars.TRIAL_LIVE_REPO }}
+          CLOCK: ${{ vars.CLOCK }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python job.py record
